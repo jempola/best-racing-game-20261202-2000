@@ -1,5 +1,6 @@
-// The race itself: the grid, laps, positions, timing and the countdown.
-// Owns every car and the clock; render and input only read it.
+// The race itself: the starting grid, the laps, the live positions, the
+// timing and the countdown. It owns every car and the clock; rendering and
+// input only ever read it.
 
 import { CARS, LAPS, PLAYER_NAME, RIVALS, STEP } from './config.js';
 import { buildDecorations, buildTrack, nearestSample, sectorIndex } from './track.js';
@@ -14,86 +15,92 @@ export const PHASE_COUNTDOWN = 'countdown';
 export const PHASE_RACING = 'racing';
 export const PHASE_DONE = 'done';
 
-/** Build a fresh race. `carIndex` is the player's picked car (0..2). */
-export function createWorld(random, carIndex = 0) {
-  const track = buildTrack();
-  const decorations = buildDecorations(random);
-  const world = {
-    track, decorations, random,
-    cars: [], player: null,
+/** A fresh race. `picked` is the player's chosen car (0..2). */
+export function createWorld(rng, picked = 0) {
+  const circuit = buildTrack();
+  const scenery = buildDecorations(rng);
+  const race = {
+    track: circuit,
+    decorations: scenery,
+    random: rng,
+    cars: [],
+    player: null,
     phase: PHASE_COUNTDOWN,
     countdown: 3.6, // three red lights, then green
-    time: 0, lapStart: 0,
-    lastLapMs: 0, bestLapMs: 0,
+    time: 0,
+    lapStart: 0,
+    lastLapMs: 0,
+    bestLapMs: 0,
     events: 0,
   };
-  resetWorld(world, carIndex);
-  return world;
+  resetWorld(race, picked);
+  return race;
 }
 
-/** Line the cars up on the grid behind the start line, fastest first row back. */
-export function resetWorld(world, carIndex = 0) {
-  const { track } = world;
-  const start = track.points[0];
-  const angle = start.angle;
+/** Park the cars on the grid behind the start line, two abreast, staggered. */
+export function resetWorld(race, picked = 0) {
+  const { track } = race;
+  const line = track.points[0];
+  const heading = line.angle;
   // Grid slots: two columns, staggered, behind the line.
   const slots = [];
   for (let row = 0; row < 3; row += 1) {
     slots.push({ back: 46 + row * 62, side: -30 });
     slots.push({ back: 46 + row * 62, side: 30 });
   }
-  const specs = [
-    CARS[carIndex],
+  const bodies = [
+    CARS[picked],
     ...RIVALS.map((r) => CARS[r.car]),
   ];
   const names = [PLAYER_NAME, ...RIVALS.map((r) => r.name)];
-  const isPlayer = [true, false, false, false, false, false];
-  world.cars = specs.map((spec, i) => {
+  const flags = [true, false, false, false, false, false];
+  race.cars = bodies.map((body, i) => {
     const slot = slots[i];
-    const bx = Math.cos(angle);
-    const by = Math.sin(angle);
-    const px = -Math.sin(angle);
-    const py = Math.cos(angle);
+    const fx = Math.cos(heading);
+    const fy = Math.sin(heading);
+    const px = -Math.sin(heading);
+    const py = Math.cos(heading);
     const car = createCar(
-      start.x - bx * slot.back + px * slot.side,
-      start.y - by * slot.back + py * slot.side,
-      angle, spec,
+      line.x - fx * slot.back + px * slot.side,
+      line.y - fy * slot.back + py * slot.side,
+      heading,
+      body,
     );
     car.name = names[i];
-    car.isPlayer = isPlayer[i];
+    car.isPlayer = flags[i];
     car.number = i + 1;
-    car.color = spec.color;
-    car.dark = spec.dark;
+    car.color = body.color;
+    car.dark = body.dark;
     const near = nearestSample(track, car.x, car.y, -1);
     car.sample = near.index;
     car.lastSample = near.index;
     // Progress is monotonic in sample units: behind the line it is negative,
-    // the line is 0, and a lap is one full loop of samples.
+    // the line itself is 0, and one lap is a whole loop of samples.
     car.progress = near.index - track.samples;
     return car;
   });
-  world.player = world.cars[0];
-  world.phase = PHASE_COUNTDOWN;
-  world.countdown = 3.6;
-  world.time = 0;
-  world.lapStart = 0;
-  world.lastLapMs = 0;
-  world.bestLapMs = 0;
-  world.events = 0;
-  return world;
+  race.player = race.cars[0];
+  race.phase = PHASE_COUNTDOWN;
+  race.countdown = 3.6;
+  race.time = 0;
+  race.lapStart = 0;
+  race.lastLapMs = 0;
+  race.bestLapMs = 0;
+  race.events = 0;
+  return race;
 }
 
-/** Live standings, best progress first. */
-export function standings(world) {
-  return [...world.cars].sort((a, b) => b.progress - a.progress);
+/** Live order, best progress first. */
+export function standings(race) {
+  return [...race.cars].sort((a, b) => b.progress - a.progress);
 }
 
-/** The player's current position, 1-based. */
-export function playerPosition(world) {
-  return standings(world).indexOf(world.player) + 1;
+/** Where the player sits right now, 1-based. */
+export function playerPosition(race) {
+  return standings(race).indexOf(race.player) + 1;
 }
 
-/** Format milliseconds as M:SS.mmm. */
+/** Milliseconds as M:SS.mmm. */
 export function formatTime(ms) {
   if (!ms && ms !== 0) return '--:--.---';
   const total = Math.max(0, Math.round(ms));
@@ -104,39 +111,46 @@ export function formatTime(ms) {
 }
 
 /**
- * Advance the race one step. `drive` is the player's input; the AI drives
- * the rest. During the countdown the cars hold still. Returns an event mask.
+ * Move the race one step. `drive` is the player's input; the AI drives the
+ * rest. During the countdown the cars hold still. Returns an event mask.
  */
-export function stepWorld(world, drive, dt = STEP) {
+export function stepWorld(race, drive, dt = STEP) {
   let events = 0;
-  if (world.phase === PHASE_COUNTDOWN) {
-    world.countdown -= dt;
-    if (world.countdown <= 0) {
-      world.phase = PHASE_RACING;
-      world.time = 0;
-      world.lapStart = 0;
+  if (race.phase === PHASE_COUNTDOWN) {
+    race.countdown -= dt;
+    if (race.countdown <= 0) {
+      race.phase = PHASE_RACING;
+      race.time = 0;
+      race.lapStart = 0;
     }
     return 0;
   }
-  if (world.phase === PHASE_DONE) return 0;
-  world.time += dt;
+  if (race.phase === PHASE_DONE) return 0;
+  race.time += dt;
 
-  const playerProgress = world.player.progress;
-  for (const car of world.cars) {
-    const input = car.isPlayer ? drive : driveAI(car, world.track, RIVALS[car.number - 2] ?? null, playerProgress);
-    stepCar(car, input, world.track, dt);
+  const playerProgress = race.player.progress;
+  for (const car of race.cars) {
+    const input = car.isPlayer
+      ? drive
+      : driveAI(car, race.track, RIVALS[car.number - 2] ?? null, playerProgress);
+    stepCar(car, input, race.track, dt);
   }
-  for (let i = 0; i < world.cars.length; i += 1) {
-    for (let j = i + 1; j < world.cars.length; j += 1) {
-      collideCars(world.cars[i], world.cars[j]);
+  for (let i = 0; i < race.cars.length; i += 1) {
+    for (let j = i + 1; j < race.cars.length; j += 1) {
+      collideCars(race.cars[i], race.cars[j]);
     }
   }
 
   // Lap and sector tracking, from centreline progress.
-  const n = world.track.samples;
-  const sectors = [0, sectorIndex(world.track, 0.25), sectorIndex(world.track, 0.5), sectorIndex(world.track, 0.75)];
-  for (const car of world.cars) {
-    // progress advances by the sample delta, wrapped across the line.
+  const n = race.track.samples;
+  const sectors = [
+    0,
+    sectorIndex(race.track, 0.25),
+    sectorIndex(race.track, 0.5),
+    sectorIndex(race.track, 0.75),
+  ];
+  for (const car of race.cars) {
+    // Progress grows by the sample delta, wrapped across the line.
     let delta = car.sample - (car.lastSample ?? car.sample);
     if (delta > n / 2) delta -= n;
     if (delta < -n / 2) delta += n;
@@ -144,36 +158,36 @@ export function stepWorld(world, drive, dt = STEP) {
     car.progress += delta;
     const sector = sectors.filter((s) => car.sample >= s).length - 1;
     if (sector > car.sector) car.sector = sector;
-    // A lap completes when progress passes the next whole loop, having
-    // visited every sector (so sitting on the line cannot farm laps).
+    // A lap counts when progress passes the next whole loop, having visited
+    // every sector (so sitting on the line cannot farm laps).
     if (Math.floor(car.progress / n) > car.lap && car.sector >= 3) {
       car.lap += 1;
       car.sector = 0;
       if (car.isPlayer) {
-        const lapMs = (world.time - world.lapStart) * 1000;
-        world.lastLapMs = lapMs;
-        if (!world.bestLapMs || lapMs < world.bestLapMs) world.bestLapMs = lapMs;
-        world.lapStart = world.time;
+        const lapMs = (race.time - race.lapStart) * 1000;
+        race.lastLapMs = lapMs;
+        if (!race.bestLapMs || lapMs < race.bestLapMs) race.bestLapMs = lapMs;
+        race.lapStart = race.time;
         events |= EVENT_LAP;
       }
     }
     if (car.scrape && car.isPlayer) events |= EVENT_SCRAPE;
   }
 
-  const player = world.player;
+  const player = race.player;
   if (player.lap >= LAPS && !player.finished) {
     player.finished = true;
-    player.finishTime = world.time * 1000;
-    world.phase = PHASE_DONE;
+    player.finishTime = race.time * 1000;
+    race.phase = PHASE_DONE;
     events |= EVENT_FINISH;
   }
-  // Rivals keep their finish times once they cross, for the results board.
-  for (const car of world.cars) {
+  // Rivals bank their finish times once they cross, for the results board.
+  for (const car of race.cars) {
     if (!car.isPlayer && car.lap >= LAPS && !car.finished) {
       car.finished = true;
-      car.finishTime = world.time * 1000;
+      car.finishTime = race.time * 1000;
     }
   }
-  world.events = events;
+  race.events = events;
   return events;
 }

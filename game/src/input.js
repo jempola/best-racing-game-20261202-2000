@@ -1,6 +1,7 @@
-// Keyboard and mouse. Keys are read as a held set every frame; actions
-// (confirm, pause, restart, mute, car pick) are edge-triggered and consumed
-// once by takeActions(). Clicks report their canvas position for menus.
+// Keyboard and mouse. Held keys are read as a set every frame; actions
+// (confirm, pause, restart, mute, car pick) are edge-triggered and spent
+// once by takeActions(). Clicks report where they landed on the canvas,
+// for the menus.
 
 export const ACTION_CONFIRM = 1;
 export const ACTION_PAUSE = 2;
@@ -28,53 +29,56 @@ const KEY_ACTIONS = {
 };
 
 export function createInput(canvas) {
-  const held = new Set();
-  let queued = 0;
-  let click = null;
+  const down = new Set();
+  let pending = 0;
+  let tap = null;
 
   window.addEventListener('keydown', (event) => {
     if (event.repeat) return;
-    held.add(event.key);
+    down.add(event.key);
     const action = KEY_ACTIONS[event.key];
     if (action) {
-      queued |= action;
+      pending |= action;
       event.preventDefault();
     }
   });
   window.addEventListener('keyup', (event) => {
-    held.delete(event.key);
+    down.delete(event.key);
   });
-  window.addEventListener('blur', () => held.clear());
+  window.addEventListener('blur', () => down.clear());
   canvas.addEventListener('pointerdown', (event) => {
-    click = { x: event.clientX, y: event.clientY };
-    queued |= ACTION_CONFIRM;
+    tap = { x: event.clientX, y: event.clientY };
+    pending |= ACTION_CONFIRM;
   });
 
-  function has(...keys) {
-    return keys.some((k) => held.has(k));
+  function pressed(...keys) {
+    return keys.some((k) => down.has(k));
   }
 
-  return {
+  const api = {
     /** This frame's driving input for the player car. */
     drive() {
+      const left = pressed('ArrowLeft', 'a', 'A') ? -1 : 0;
+      const right = pressed('ArrowRight', 'd', 'D') ? 1 : 0;
       return {
-        throttle: has('ArrowUp', 'w', 'W') ? 1 : 0,
-        brake: has('ArrowDown', 's', 'S') ? 1 : 0,
-        steer: (has('ArrowLeft', 'a', 'A') ? -1 : 0) + (has('ArrowRight', 'd', 'D') ? 1 : 0),
-        drift: has(' '),
+        throttle: pressed('ArrowUp', 'w', 'W') ? 1 : 0,
+        brake: pressed('ArrowDown', 's', 'S') ? 1 : 0,
+        steer: left + right,
+        drift: pressed(' '),
       };
     },
-    /** Edge-triggered actions since the last call, then cleared. */
+    /** Edge-triggered actions since the last call, then spent. */
     takeActions() {
-      const actions = queued;
-      queued = 0;
+      const actions = pending;
+      pending = 0;
       return actions;
     },
-    /** The latest click position (canvas CSS pixels), then cleared. */
+    /** The latest click position (canvas CSS pixels), then spent. */
     takeClick() {
-      const at = click;
-      click = null;
+      const at = tap;
+      tap = null;
       return at;
     },
   };
+  return api;
 }

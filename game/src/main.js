@@ -1,11 +1,11 @@
-// Boot and the one loop: input is read every frame, the world advances in
+// Boot and the one loop: input is read every frame, the race advances in
 // fixed 1/60 s steps (several in a slow frame, none in a fast one), and the
-// renderer paints what is there. The game moves between four screens: title
-// (with car pick), play, paused and results.
+// renderer paints whatever is there. Four screens: title (with car pick),
+// play, paused and results.
 //
-// ?seed=N fixes the track decorations and the grid. ?shot=start|play|end
-// (with &seed=N) stages that scene instead of running the loop, paints it
-// twice and sets window.__shotReady for a screenshot.
+// ?seed=N pins the decorations and the grid. ?shot=start|play|end (with
+// &seed=N) stages that scene instead of running the loop, paints it twice
+// and sets window.__shotReady for a screenshot.
 
 import { BEST_KEY, CARS, STEP } from './config.js';
 import { createRandom } from './random.js';
@@ -16,21 +16,21 @@ import { createAudio } from './audio.js';
 import { stageShot } from './shots.js';
 
 /** The longest frame the loop catches up on; a longer stall is dropped. */
-const MAX_FRAME = 0.25;
+const MAX_CATCHUP = 0.25;
 
-const params = new URLSearchParams(window.location.search);
-const shot = params.get('shot');
-const seedParam = Number.parseInt(params.get('seed') ?? '', 10);
-const seed = Number.isInteger(seedParam) ? seedParam : Math.floor(Math.random() * 4294967296);
+const query = new URLSearchParams(window.location.search);
+const shotName = query.get('shot');
+const seedText = Number.parseInt(query.get('seed') ?? '', 10);
+const seed = Number.isInteger(seedText) ? seedText : Math.floor(Math.random() * 4294967296);
 
 const canvas = document.getElementById('game');
 const status = document.getElementById('status');
 const audio = createAudio();
 const renderer = createRenderer(canvas);
-let carIndex = 0;
-let world = createWorld(createRandom(seed), carIndex);
+let picked = 0;
+let race = createWorld(createRandom(seed), picked);
 
-function readBest() {
+function loadBest() {
   try {
     return Number.parseInt(window.localStorage.getItem(BEST_KEY) ?? '0', 10) || 0;
   } catch {
@@ -38,7 +38,7 @@ function readBest() {
   }
 }
 
-function saveBest(value) {
+function storeBest(value) {
   try {
     window.localStorage.setItem(BEST_KEY, String(value));
   } catch {
@@ -46,12 +46,12 @@ function saveBest(value) {
   }
 }
 
-function runShot(name) {
-  const scene = stageShot(name, world);
-  const best = readBest();
+function playShot(name) {
+  const scene = stageShot(name, race);
+  const best = loadBest();
   let painted = 0;
   function paint() {
-    renderer.draw(world, { screen: scene.screen, carIndex, bestMs: best });
+    renderer.draw(race, { screen: scene.screen, carIndex: picked, bestMs: best });
     painted += 1;
     if (painted < 2) requestAnimationFrame(paint);
     else window.__shotReady = true;
@@ -59,115 +59,114 @@ function runShot(name) {
   requestAnimationFrame(paint);
 }
 
-function runGame() {
+function playGame() {
   const input = createInput(canvas);
-  let screen = SCREEN_TITLE;
-  let best = readBest();
-  let accumulator = 0;
-  let last = performance.now();
-  let lastLit = 0;
+  let view = SCREEN_TITLE;
+  let best = loadBest();
+  let bank = 0;
+  let prev = performance.now();
+  let litCount = 0;
 
-  function announce(message) {
+  function say(message) {
     status.textContent = message;
   }
 
-  function startRace() {
+  function beginRace() {
     audio.unlock();
-    world = resetWorld(world, carIndex);
-    accumulator = 0;
-    lastLit = 0;
-    screen = SCREEN_PLAY;
-    announce('Green light in three, two, one.');
+    race = resetWorld(race, picked);
+    bank = 0;
+    litCount = 0;
+    view = SCREEN_PLAY;
+    say('Green light in three, two, one.');
   }
 
-  function finishRace() {
-    screen = SCREEN_OVER;
-    if (world.bestLapMs && (!best || world.bestLapMs < best)) {
-      best = world.bestLapMs;
-      saveBest(best);
+  function endRace() {
+    view = SCREEN_OVER;
+    if (race.bestLapMs && (!best || race.bestLapMs < best)) {
+      best = race.bestLapMs;
+      storeBest(best);
     }
-    announce(`Finished. Press R to race again.`);
+    say(`Finished. Press R to race again.`);
   }
 
-  function handleActions() {
+  function handleInput() {
     let actions = input.takeActions();
     const click = input.takeClick();
     if (actions & ACTION_MUTE) audio.toggleMute();
     if (click) audio.unlock();
-    if (screen === SCREEN_TITLE) {
-      if (actions & ACTION_LEFT) carIndex = (carIndex + CARS.length - 1) % CARS.length;
-      if (actions & ACTION_RIGHT) carIndex = (carIndex + 1) % CARS.length;
+    if (view === SCREEN_TITLE) {
+      if (actions & ACTION_LEFT) picked = (picked + CARS.length - 1) % CARS.length;
+      if (actions & ACTION_RIGHT) picked = (picked + 1) % CARS.length;
       if (click) {
         const rects = carCardRects(window.innerWidth, window.innerHeight);
         const hit = rects.findIndex((r) => click.x >= r.x && click.x <= r.x + r.w && click.y >= r.y && click.y <= r.y + r.h);
         if (hit >= 0) {
-          carIndex = hit;
+          picked = hit;
           actions &= ~ACTION_CONFIRM; // picking a car must not also start the race
         } else {
-          startRace();
+          beginRace();
           return;
         }
       }
-      if (actions & ACTION_CONFIRM) startRace();
-    } else if (screen === SCREEN_PLAY) {
+      if (actions & ACTION_CONFIRM) beginRace();
+    } else if (view === SCREEN_PLAY) {
       if (actions & ACTION_PAUSE) {
-        screen = SCREEN_PAUSED;
-        announce('Paused.');
+        view = SCREEN_PAUSED;
+        say('Paused.');
       } else if (actions & ACTION_RESTART) {
-        startRace();
+        beginRace();
       }
-    } else if (screen === SCREEN_PAUSED) {
+    } else if (view === SCREEN_PAUSED) {
       if (actions & (ACTION_PAUSE | ACTION_CONFIRM) || click) {
-        screen = SCREEN_PLAY;
-        announce('Racing.');
+        view = SCREEN_PLAY;
+        say('Racing.');
       } else if (actions & ACTION_RESTART) {
-        startRace();
+        beginRace();
       }
-    } else if (screen === SCREEN_OVER) {
-      if (actions & (ACTION_RESTART | ACTION_CONFIRM) || click) startRace();
+    } else if (view === SCREEN_OVER) {
+      if (actions & (ACTION_RESTART | ACTION_CONFIRM) || click) beginRace();
     }
   }
 
-  function frame(now) {
-    requestAnimationFrame(frame);
-    accumulator += Math.min((now - last) / 1000, MAX_FRAME);
-    last = now;
-    handleActions();
-    if (screen === SCREEN_PLAY) {
-      const prevCountdown = Math.ceil(world.countdown / 1.2);
-      while (accumulator >= STEP) {
-        const events = stepWorld(world, input.drive(), STEP);
-        renderer.noteStep(world);
-        accumulator -= STEP;
+  function tick(now) {
+    requestAnimationFrame(tick);
+    bank += Math.min((now - prev) / 1000, MAX_CATCHUP);
+    prev = now;
+    handleInput();
+    if (view === SCREEN_PLAY) {
+      while (bank >= STEP) {
+        const events = stepWorld(race, input.drive(), STEP);
+        renderer.noteStep(race);
+        bank -= STEP;
         if (events & EVENT_FINISH) {
-          finishRace();
+          endRace();
           break;
         }
         if (events & EVENT_SCRAPE) audio.thud();
       }
-      const lit = world.phase === 'countdown'
-        ? Math.max(0, Math.min(3, 3 - Math.floor(world.countdown / 1.2)))
+      const lit = race.phase === 'countdown'
+        ? Math.max(0, Math.min(3, 3 - Math.floor(race.countdown / 1.2)))
         : 3;
-      if (lit > lastLit) audio.countdownBeep(lit);
-      lastLit = lit;
-      audio.update(world.player.speed, world.player.drifting, world.phase === 'racing');
+      if (lit > litCount) audio.countdownBeep(lit);
+      litCount = lit;
+      audio.update(race.player.speed, race.player.drifting, race.phase === 'racing');
     } else {
-      accumulator = 0;
+      bank = 0;
       audio.update(0, false, false);
     }
-    renderer.draw(world, { screen, carIndex, bestMs: best });
+    renderer.draw(race, { screen: view, carIndex: picked, bestMs: best });
   }
 
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden && screen === SCREEN_PLAY) {
-      screen = SCREEN_PAUSED;
-      announce('Paused.');
+    if (document.hidden && view === SCREEN_PLAY) {
+      view = SCREEN_PAUSED;
+      say('Paused.');
     }
   });
 
-  announce('Ember Coast GP. Pick a car, then press Enter or click to start.');
-  requestAnimationFrame(frame);
+  say('Ember Coast GP. Pick a car, then press Enter or click to start.');
+  requestAnimationFrame(tick);
 }
 
-if (shot) runShot(shot);
-else runGame();
+if (shotName) playShot(shotName);
+else playGame();
